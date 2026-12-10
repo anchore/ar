@@ -18,6 +18,16 @@ func memberHeader(name, mtime, uid, gid, mode, size string) string {
 	return fmt.Sprintf("%-16s%-12s%-6s%-6s%-8s%-10s`\n", name, mtime, uid, gid, mode, size)
 }
 
+// mustNewReader returns NewReader(r), failing the test on an error.
+func mustNewReader(t *testing.T, r io.Reader) *Reader {
+	t.Helper()
+	rd, err := NewReader(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rd
+}
+
 func archive(members ...string) []byte {
 	return []byte(GLOBAL_HEADER + strings.Join(members, ""))
 }
@@ -26,7 +36,7 @@ func archive(members ...string) []byte {
 // any. A panic fails the calling test.
 func readAll(t *testing.T, data []byte) ([]*Header, error) {
 	t.Helper()
-	rd := NewReader(bytes.NewReader(data))
+	rd := mustNewReader(t, bytes.NewReader(data))
 	var headers []*Header
 	for {
 		hdr, err := rd.Next()
@@ -114,7 +124,7 @@ func TestReadHugeDeclaredSize(t *testing.T) {
 			runtime.GC()
 			runtime.ReadMemStats(&before)
 
-			rd := NewReader(tt.src())
+			rd := mustNewReader(t, tt.src())
 			hdr, err := rd.Next()
 			if err != nil {
 				t.Fatal(err)
@@ -210,7 +220,7 @@ func TestWriterReaderModeRoundTrip(t *testing.T) {
 	}
 }
 
-func TestNewStrictReader(t *testing.T) {
+func TestNewReaderChecksMagic(t *testing.T) {
 	t.Run("valid archive", func(t *testing.T) {
 		f, err := os.Open("./fixtures/hello.a")
 		if err != nil {
@@ -218,7 +228,7 @@ func TestNewStrictReader(t *testing.T) {
 		}
 		defer f.Close()
 
-		rd, err := NewStrictReader(f)
+		rd, err := NewReader(f)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -237,7 +247,7 @@ func TestNewStrictReader(t *testing.T) {
 		"empty":       "",
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := NewStrictReader(strings.NewReader(input))
+			_, err := NewReader(strings.NewReader(input))
 			if !errors.Is(err, ErrBadMagicHeader) {
 				t.Fatalf("expected ErrBadMagicHeader, got %v", err)
 			}
@@ -259,7 +269,10 @@ func FuzzReader(f *testing.F) {
 	f.Add(archive(memberHeader("data.txt", "0", "0", "0", "644", "-1000000") + "data"))
 
 	f.Fuzz(func(t *testing.T, data []byte) {
-		rd := NewReader(bytes.NewReader(data))
+		rd, err := NewReader(bytes.NewReader(data))
+		if err != nil {
+			return
+		}
 		for range 100 {
 			hdr, err := rd.Next()
 			if err != nil {

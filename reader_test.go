@@ -36,7 +36,7 @@ func TestReadHeader(t *testing.T) {
 	if err != nil {
 		t.Error(err)
 	}
-	reader := NewReader(f)
+	reader := mustNewReader(t, f)
 	header, err := reader.Next()
 	if err != nil {
 		t.Error(err)
@@ -71,7 +71,7 @@ func TestReadBody(t *testing.T) {
 	if err != nil {
 		t.Error(err)
 	}
-	reader := NewReader(f)
+	reader := mustNewReader(t, f)
 	_, err = reader.Next()
 	if err != nil && err != io.EOF {
 		t.Error(err)
@@ -93,7 +93,7 @@ func TestReadMulti(t *testing.T) {
 	if err != nil {
 		t.Error(err)
 	}
-	reader := NewReader(f)
+	reader := mustNewReader(t, f)
 	var buf bytes.Buffer
 	for {
 		_, err := reader.Next()

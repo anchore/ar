@@ -34,7 +34,7 @@ var (
 	// ErrHeader is returned (wrapped) by Next when a member header is malformed.
 	ErrHeader = errors.New("ar: invalid header")
 
-	// ErrBadMagicHeader is returned by NewStrictReader when the archive does not
+	// ErrBadMagicHeader is returned by NewReader when the archive does not
 	// start with the "!<arch>\n" global header.
 	ErrBadMagicHeader = errors.New("ar: bad magic header")
 )
@@ -47,7 +47,10 @@ const headerTerminator = "`\n"
 //
 // Example:
 //
-//	reader := NewReader(f)
+//	reader, err := NewReader(f)
+//	if err != nil {
+//		return err
+//	}
 //	var buf bytes.Buffer
 //	for {
 //		_, err := reader.Next()
@@ -65,17 +68,10 @@ type Reader struct {
 	pad int64
 }
 
-// NewReader returns a Reader for r. It discards the 8-byte global header
-// without checking it; use NewStrictReader to verify it.
-func NewReader(r io.Reader) *Reader {
-	_, _ = io.CopyN(io.Discard, r, int64(len(GLOBAL_HEADER))) // Discard global header (unchecked, as before)
-
-	return &Reader{r: r}
-}
-
-// NewStrictReader returns a Reader for r after checking that r starts with the
-// "!<arch>\n" global header. It returns ErrBadMagicHeader if it does not.
-func NewStrictReader(r io.Reader) (*Reader, error) {
+// NewReader returns a Reader for r after reading the "!<arch>\n" global
+// header from it. It returns ErrBadMagicHeader if r does not start with one,
+// including when r is empty.
+func NewReader(r io.Reader) (*Reader, error) {
 	magic := make([]byte, len(GLOBAL_HEADER))
 	if _, err := io.ReadFull(r, magic); err != nil {
 		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
