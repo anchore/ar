@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -83,6 +84,56 @@ func TestReadHeaderRejectsMalformedFields(t *testing.T) {
 			_, err := readAll(t, archive(tt.header+"data"))
 			if !errors.Is(err, ErrHeader) {
 				t.Fatalf("expected ErrHeader, got %v", err)
+			}
+		})
+	}
+}
+
+// onlyReader hides any Seek method, so the Reader skips members by copying.
+type onlyReader struct{ io.Reader }
+
+func TestReadHugeDeclaredSize(t *testing.T) {
+	// The size field is 10 digits wide, so 9999999999 (~9.3 GiB) is the largest
+	// size a header can declare. The reader must not allocate in proportion to
+	// it, whether the caller reads the member or skips it with Next.
+	data := archive(memberHeader("data.txt", "0", "0", "0", "644", "9999999999") + "data")
+
+	tests := []struct {
+		name string
+		src  func() io.Reader
+		read bool
+	}{
+		{name: "read member, seekable source", src: func() io.Reader { return bytes.NewReader(data) }, read: true},
+		{name: "read member, non-seekable source", src: func() io.Reader { return onlyReader{bytes.NewReader(data)} }, read: true},
+		{name: "skip member, seekable source", src: func() io.Reader { return bytes.NewReader(data) }},
+		{name: "skip member, non-seekable source", src: func() io.Reader { return onlyReader{bytes.NewReader(data)} }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var before, after runtime.MemStats
+			runtime.GC()
+			runtime.ReadMemStats(&before)
+
+			rd := NewReader(tt.src())
+			hdr, err := rd.Next()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if hdr.Size != 9999999999 {
+				t.Fatalf("Size should be 9999999999 but is %d", hdr.Size)
+			}
+			if tt.read {
+				n, _ := io.Copy(io.Discard, rd)
+				if n != 4 {
+					t.Errorf("should read the 4 bytes present, read %d", n)
+				}
+			}
+			// the archive has no more members; this must terminate either way
+			_, _ = rd.Next()
+
+			runtime.ReadMemStats(&after)
+			if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 1<<20 {
+				t.Errorf("allocated %d bytes for a member declaring 9999999999 bytes; expected under 1 MiB", allocated)
 			}
 		})
 	}
