@@ -23,7 +23,7 @@ func TestReadTruncatedMember(t *testing.T) {
 
 	for name, src := range sources(data) {
 		t.Run(name, func(t *testing.T) {
-			rd := NewReader(src())
+			rd := mustNewReader(t, src())
 			if _, err := rd.Next(); err != nil {
 				t.Fatal(err)
 			}
@@ -43,7 +43,7 @@ func TestSkipTruncatedMember(t *testing.T) {
 
 	for name, src := range sources(data) {
 		t.Run(name, func(t *testing.T) {
-			rd := NewReader(src())
+			rd := mustNewReader(t, src())
 			if _, err := rd.Next(); err != nil {
 				t.Fatal(err)
 			}
@@ -63,7 +63,7 @@ func TestMissingFinalPaddingIsTolerated(t *testing.T) {
 	for name, src := range sources(data) {
 		for _, read := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s, read=%v", name, read), func(t *testing.T) {
-				rd := NewReader(src())
+				rd := mustNewReader(t, src())
 				if _, err := rd.Next(); err != nil {
 					t.Fatal(err)
 				}
@@ -90,7 +90,7 @@ func TestSkipMembers(t *testing.T) {
 
 	for name, src := range sources(data) {
 		t.Run(name, func(t *testing.T) {
-			rd := NewReader(src())
+			rd := mustNewReader(t, src())
 			var names []string
 			var last []byte
 			for {
@@ -130,7 +130,7 @@ func TestSkipWithSeekerThatCannotSeekToEnd(t *testing.T) {
 		memberHeader("one", "0", "0", "0", "644", "3")+"abc\n",
 		memberHeader("two", "0", "0", "0", "644", "4")+"defg",
 	)
-	rd := NewReader(noEndSeeker{bytes.NewReader(data)})
+	rd := mustNewReader(t, noEndSeeker{bytes.NewReader(data)})
 	if _, err := rd.Next(); err != nil {
 		t.Fatal(err)
 	}
