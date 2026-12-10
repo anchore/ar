@@ -109,6 +109,22 @@ func (rd *Reader) parseInt(field string, b []byte, base int) (int64, error) {
 	return n, nil
 }
 
+// parseIntField is parseInt for the base-10 fields stored in an int (uid and
+// gid). strconv.Atoi parses straight into an int, so there is no narrowing
+// conversion.
+func (rd *Reader) parseIntField(field string, b []byte) (int, error) {
+	s := strings.TrimRight(string(b), " ")
+	if s == "" {
+		return 0, nil
+	}
+	n, err := strconv.Atoi(s)
+	if err != nil {
+		return 0, fmt.Errorf("%w: %s field %q is not a valid number", ErrHeader, field, s)
+	}
+
+	return n, nil
+}
+
 func (rd *Reader) skipUnread() error {
 	skip := rd.nb + rd.pad
 	rd.nb, rd.pad = 0, 0
@@ -138,17 +154,15 @@ func (rd *Reader) readHeader() (*Header, error) {
 	}
 	header.ModTime = time.Unix(modTime, 0)
 
-	uid, err := rd.parseInt("uid", s.next(6), 10)
+	header.Uid, err = rd.parseIntField("uid", s.next(6))
 	if err != nil {
 		return nil, err
 	}
-	header.Uid = int(uid)
 
-	gid, err := rd.parseInt("gid", s.next(6), 10)
+	header.Gid, err = rd.parseIntField("gid", s.next(6))
 	if err != nil {
 		return nil, err
 	}
-	header.Gid = int(gid)
 
 	// The mode field holds the full st_mode in octal ("100644" for a regular
 	// file), but some tools write only the permission bits ("644", or "0" in
