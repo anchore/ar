@@ -22,15 +22,31 @@ THE SOFTWARE.
 package ar
 
 import (
+	"errors"
+	"fmt"
 	"io"
 	"strconv"
+	"strings"
 	"time"
 )
+
+var (
+	// ErrHeader is returned (wrapped) by Next when a member header is malformed.
+	ErrHeader = errors.New("ar: invalid header")
+
+	// ErrBadMagicHeader is returned by NewStrictReader when the archive does not
+	// start with the "!<arch>\n" global header.
+	ErrBadMagicHeader = errors.New("ar: bad magic header")
+)
+
+// headerTerminator ends every member header.
+const headerTerminator = "`\n"
 
 // Provides read access to an ar archive.
 // Call next to skip files
 //
 // Example:
+//
 //	reader := NewReader(f)
 //	var buf bytes.Buffer
 //	for {
@@ -39,53 +55,74 @@ import (
 //			break
 //		}
 //		if err != nil {
-//			t.Errorf(err.Error())
+//			t.Error(err)
 //		}
 //		io.Copy(&buf, reader)
 //	}
-
 type Reader struct {
 	r   io.Reader
 	nb  int64
 	pad int64
 }
 
-// Copies read data to r. Strips the global ar header.
+// NewReader returns a Reader for r. It discards the 8-byte global header
+// without checking it; use NewStrictReader to verify it.
 func NewReader(r io.Reader) *Reader {
-	_, _ = io.CopyN(io.Discard, r, 8) // Discard global header (unchecked, as before)
+	_, _ = io.CopyN(io.Discard, r, int64(len(GLOBAL_HEADER))) // Discard global header (unchecked, as before)
 
 	return &Reader{r: r}
 }
 
+// NewStrictReader returns a Reader for r after checking that r starts with the
+// "!<arch>\n" global header. It returns ErrBadMagicHeader if it does not.
+func NewStrictReader(r io.Reader) (*Reader, error) {
+	magic := make([]byte, len(GLOBAL_HEADER))
+	if _, err := io.ReadFull(r, magic); err != nil {
+		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+			return nil, ErrBadMagicHeader
+		}
+		return nil, err
+	}
+	if string(magic) != GLOBAL_HEADER {
+		return nil, ErrBadMagicHeader
+	}
+
+	return &Reader{r: r}, nil
+}
+
 func (rd *Reader) string(b []byte) string {
-	i := len(b) - 1
-	for i > 0 && b[i] == 32 {
-		i--
-	}
-
-	return string(b[0 : i+1])
+	return strings.TrimRight(string(b), " ")
 }
 
-func (rd *Reader) numeric(b []byte) int64 {
-	i := len(b) - 1
-	for i > 0 && b[i] == 32 {
-		i--
+// parseInt parses a space-padded header field. An all-blank field is 0: GNU ar
+// leaves fields blank in its long-name table ("//") member.
+func (rd *Reader) parseInt(field string, b []byte, base int) (int64, error) {
+	s := strings.TrimRight(string(b), " ")
+	if s == "" {
+		return 0, nil
+	}
+	n, err := strconv.ParseInt(s, base, 64)
+	if err != nil {
+		return 0, fmt.Errorf("%w: %s field %q is not a valid number", ErrHeader, field, s)
 	}
 
-	n, _ := strconv.ParseInt(string(b[0:i+1]), 10, 64)
-
-	return n
+	return n, nil
 }
 
-func (rd *Reader) octal(b []byte) int64 {
-	i := len(b) - 1
-	for i > 0 && b[i] == 32 {
-		i--
+// parseIntField is parseInt for the base-10 fields stored in an int (uid and
+// gid). strconv.Atoi parses straight into an int, so there is no narrowing
+// conversion.
+func (rd *Reader) parseIntField(field string, b []byte) (int, error) {
+	s := strings.TrimRight(string(b), " ")
+	if s == "" {
+		return 0, nil
+	}
+	n, err := strconv.Atoi(s)
+	if err != nil {
+		return 0, fmt.Errorf("%w: %s field %q is not a valid number", ErrHeader, field, s)
 	}
 
-	n, _ := strconv.ParseInt(string(b[3:i+1]), 8, 64)
-
-	return n
+	return n, nil
 }
 
 func (rd *Reader) skipUnread() error {
@@ -110,18 +147,48 @@ func (rd *Reader) readHeader() (*Header, error) {
 	s := slicer(headerBuf)
 
 	header.Name = rd.string(s.next(16))
-	header.ModTime = time.Unix(rd.numeric(s.next(12)), 0)
-	header.Uid = int(rd.numeric(s.next(6)))
-	header.Gid = int(rd.numeric(s.next(6)))
-	header.Mode = rd.octal(s.next(8))
-	header.Size = rd.numeric(s.next(10))
+
+	modTime, err := rd.parseInt("modification time", s.next(12), 10)
+	if err != nil {
+		return nil, err
+	}
+	header.ModTime = time.Unix(modTime, 0)
+
+	header.Uid, err = rd.parseIntField("uid", s.next(6))
+	if err != nil {
+		return nil, err
+	}
+
+	header.Gid, err = rd.parseIntField("gid", s.next(6))
+	if err != nil {
+		return nil, err
+	}
+
+	// The mode field holds the full st_mode in octal ("100644" for a regular
+	// file), but some tools write only the permission bits ("644", or "0" in
+	// ELF static libraries). Header.Mode holds the permission bits only, which
+	// is what Writer expects (it writes "100" + the octal Mode).
+	mode, err := rd.parseInt("mode", s.next(8), 8)
+	if err != nil {
+		return nil, err
+	}
+	header.Mode = mode & 0o777
+
+	size, err := rd.parseInt("size", s.next(10), 10)
+	if err != nil {
+		return nil, err
+	}
+	if size < 0 {
+		return nil, fmt.Errorf("%w: negative size %d", ErrHeader, size)
+	}
+	header.Size = size
+
+	if terminator := string(s.next(2)); terminator != headerTerminator {
+		return nil, fmt.Errorf("%w: header terminator is %q, expected %q", ErrHeader, terminator, headerTerminator)
+	}
 
 	rd.nb = header.Size
-	if header.Size%2 == 1 {
-		rd.pad = 1
-	} else {
-		rd.pad = 0
-	}
+	rd.pad = header.Size % 2
 
 	return header, nil
 }
