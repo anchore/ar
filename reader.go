@@ -125,15 +125,53 @@ func (rd *Reader) parseIntField(field string, b []byte) (int, error) {
 	return n, nil
 }
 
+// skipUnread moves past the rest of the current member and its padding byte.
+// It returns io.ErrUnexpectedEOF if the source ends before the member's data
+// does. A missing padding byte at the very end is tolerated.
 func (rd *Reader) skipUnread() error {
-	skip := rd.nb + rd.pad
+	nb, pad := rd.nb, rd.pad
 	rd.nb, rd.pad = 0, 0
+	if nb == 0 && pad == 0 {
+		return nil
+	}
+
 	if seeker, ok := rd.r.(io.Seeker); ok {
-		_, err := seeker.Seek(skip, io.SeekCurrent)
+		return skipSeek(seeker, nb, pad)
+	}
+
+	if _, err := io.CopyN(io.Discard, rd.r, nb); err != nil {
+		if errors.Is(err, io.EOF) {
+			return io.ErrUnexpectedEOF
+		}
+		return err
+	}
+	if _, err := io.CopyN(io.Discard, rd.r, pad); err != nil && !errors.Is(err, io.EOF) {
 		return err
 	}
 
-	_, err := io.CopyN(io.Discard, rd.r, skip)
+	return nil
+}
+
+// skipSeek seeks past nb bytes of data and pad bytes of padding. Seeking past
+// the end of a file succeeds silently, so it checks the size first.
+func skipSeek(seeker io.Seeker, nb, pad int64) error {
+	cur, err := seeker.Seek(0, io.SeekCurrent)
+	if err != nil {
+		return err
+	}
+	end, err := seeker.Seek(0, io.SeekEnd)
+	if err != nil {
+		// the source cannot report its size: skip without the check
+		_, err = seeker.Seek(cur+nb+pad, io.SeekStart)
+		return err
+	}
+	target := cur + nb
+	if target > end {
+		_, _ = seeker.Seek(end, io.SeekStart)
+		return io.ErrUnexpectedEOF
+	}
+	_, err = seeker.Seek(min(target+pad, end), io.SeekStart)
+
 	return err
 }
 
@@ -205,7 +243,8 @@ func (rd *Reader) Next() (*Header, error) {
 	return rd.readHeader()
 }
 
-// Read data from the current entry in the archive.
+// Read reads from the current member of the archive. It returns io.EOF at the
+// end of the member, and io.ErrUnexpectedEOF if the archive ends first.
 func (rd *Reader) Read(b []byte) (n int, err error) {
 	if rd.nb == 0 {
 		return 0, io.EOF
@@ -215,6 +254,9 @@ func (rd *Reader) Read(b []byte) (n int, err error) {
 	}
 	n, err = rd.r.Read(b)
 	rd.nb -= int64(n)
+	if errors.Is(err, io.EOF) && rd.nb > 0 {
+		err = io.ErrUnexpectedEOF
+	}
 
-	return
+	return n, err
 }
