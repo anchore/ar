@@ -63,8 +63,15 @@ func (aw *Writer) numeric(b []byte, x int64) {
 	copy(b, []byte(s))
 }
 
+// modeRegularFile is the S_IFREG bit of a POSIX st_mode.
+const modeRegularFile = 0o100000
+
+// octal writes x to a mode field as the st_mode of a regular file. Setting
+// the file-type bits numerically keeps the field right when the permission
+// bits need fewer than three octal digits: concatenating "100" with "44"
+// gives 010044, a fifo, and with "0" gives 001000, the sticky bit.
 func (aw *Writer) octal(b []byte, x int64) {
-	s := "100" + strconv.FormatInt(x, 8)
+	s := strconv.FormatInt(modeRegularFile|x, 8)
 	for len(s) < len(b) {
 		s += " "
 	}
