@@ -23,6 +23,7 @@ package ar
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"os"
 	"testing"
@@ -88,5 +89,49 @@ func TestWriteTooLong(t *testing.T) {
 	_, err := writer.Write([]byte(body))
 	if err != ErrWriteTooLong {
 		t.Errorf("Error should have been: %s", ErrWriteTooLong)
+	}
+}
+
+func TestWriteHeaderModeField(t *testing.T) {
+	// The mode field holds the full st_mode, so a regular file's permission
+	// bits go in behind the S_IFREG bits. Permission bits that need fewer
+	// than three octal digits must not shift those along: 0644 is "100644",
+	// but 044 is "100044" and not "10044", which is a fifo. Reader masks the
+	// field to the permission bits, so a round trip through this package
+	// alone cannot catch a wrong file type.
+	tests := []struct {
+		mode int64
+		want string
+	}{
+		{mode: 0o644, want: "100644  "},
+		{mode: 0o755, want: "100755  "},
+		{mode: 0o044, want: "100044  "},
+		{mode: 0o004, want: "100004  "},
+		// ELF static libraries write mode "0", which Reader reads as 0
+		{mode: 0, want: "100000  "},
+	}
+	for _, tt := range tests {
+		t.Run(fmt.Sprintf("%#o", tt.mode), func(t *testing.T) {
+			body := "data"
+			var buf bytes.Buffer
+			w := NewWriter(&buf)
+			if err := w.WriteGlobalHeader(); err != nil {
+				t.Fatal(err)
+			}
+			hdr := &Header{Name: "data.txt", ModTime: time.Unix(0, 0), Mode: tt.mode, Size: int64(len(body))}
+			if err := w.WriteHeader(hdr); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := w.Write([]byte(body)); err != nil {
+				t.Fatal(err)
+			}
+
+			// the mode field is the 8 bytes after the name (16), the
+			// modification time (12), the uid (6) and the gid (6)
+			member := buf.Bytes()[len(GLOBAL_HEADER):]
+			if got := string(member[40:48]); got != tt.want {
+				t.Errorf("mode field for %#o is %q, expected %q", tt.mode, got, tt.want)
+			}
+		})
 	}
 }
